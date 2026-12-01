@@ -139,7 +139,8 @@ class MvdWaiCtrlWatchdog {
 			 * @param int  $import_id ID dell'import corrente.
 			 */
 			$halve     = (bool) apply_filters( 'mvd_wai_ctrl_auto_halve_records', MVD_WAI_CTRL_AUTO_HALVE_RECORDS, $import_id );
-			$records   = ( $halve && $import_id > 0 ) ? MvdWaiCtrlRunner::halveRecordsPerRequest( $import_id ) : null;
+			// Durante la pulizia l'import è già concluso: dimezzarne i record non servirebbe.
+			$records   = ( $halve && $import_id > 0 && empty( $state['cleanup'] ) ) ? MvdWaiCtrlRunner::halveRecordsPerRequest( $import_id ) : null;
 
 			$message = sprintf(
 				/* translators: 1: tentativo, 2: massimo tentativi, 3: secondi senza attività */

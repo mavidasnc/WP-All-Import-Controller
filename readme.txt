@@ -3,7 +3,7 @@ Contributors: mavidasnc
 Tags: wp-all-import, import, automation, woocommerce, cron
 Requires at least: 6.0
 Tested up to: 6.9.4
-Stable tag: 1.8.1
+Stable tag: 1.9.0
 Requires PHP: 8.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -19,6 +19,18 @@ Esegue le importazioni WP All Import Pro in sequenza con un solo click dal panne
 **Requisiti runtime:** WordPress >= 6.0, PHP >= 8.1, WP All Import Pro >= 5.0.
 
 == Changelog ==
+
+= 1.9.0 - 2026-12-01 =
+
+**Added:**
+* **Fase di pulizia dopo ogni import.** Quando un import finisce, il controller può smaltire le azioni Action Scheduler messe in coda durante l'import (ad esempio dagli hook su `pmxi_after_xml_import`) prima di passare all'import successivo. I gruppi da smaltire li indica il sito con il nuovo filtro `mvd_wai_ctrl_cleanup_groups` (`string[] $groups, int $import_id`). Senza filtro, o con la coda vuota, il comportamento non cambia.
+  - Ogni hop esegue le azioni per al massimo `MVD_WAI_CTRL_CLEANUP_BUDGET` secondi (default 45), prenotandole come fa il runner di Action Scheduler. Poi si ri-schedula finché la coda è vuota.
+  - Durante la fase il pannello mostra "Pulizia prodotti in corso... (N in coda)".
+  - Oltre `MVD_WAI_CTRL_CLEANUP_MAX` secondi (default 1800) per lo stesso import, o in caso di errore, la catena prosegue con un passo `warning` nel log. Le azioni rimaste le completa WP-Cron.
+  - La fase è coperta da lock, heartbeat e ripresa automatica come i blocchi di import. Una ripresa durante la pulizia non dimezza i record per richiesta dell'import, che è già concluso.
+  - Le due costanti sono sovrascrivibili in `wp-config.php`.
+* Nuova classe `MvdWaiCtrlCleanup` e nuovi campi di stato `cleanup` e `cleanup_started_at`. Riga `cleanup` nel log su file per ogni hop, con azioni eseguite, azioni in coda ed esito.
+
 
 = 1.8.1 - 2026-11-26 =
 

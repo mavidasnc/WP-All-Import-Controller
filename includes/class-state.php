@@ -50,6 +50,8 @@ class MvdWaiCtrlState {
 			'chain_id'                  => '',    // identificativo della catena di hop valida (rigenerato a start/resume)
 			'auto_resume_count'         => 0,     // riprese automatiche consecutive sulla stessa posizione
 			'auto_resume_position'      => '',    // posizione ('indice:record') dell'ultima ripresa automatica
+			'cleanup'                   => false, // true → import corrente concluso, si smaltiscono le code di pulizia
+			'cleanup_started_at'        => 0,     // unix timestamp UTC di inizio della pulizia dell'import corrente
 		];
 	}
 
@@ -204,9 +206,35 @@ class MvdWaiCtrlState {
 		$state['current_step_history_log_id'] = 0;
 		// Il resume riguarda solo l'import in cui è avvenuto: il successivo deve azzerare i counter PMXI.
 		$state['resuming']                    = false;
+		$state['cleanup']                     = false;
+		$state['cleanup_started_at']          = 0;
 		self::save( $state );
 
 		return true;
+	}
+
+	/**
+	 * Entra nella fase di pulizia dell'import corrente (import già concluso).
+	 *
+	 * @return void
+	 */
+	public static function startCleanup(): void {
+		$state                       = self::get();
+		$state['cleanup']            = true;
+		$state['cleanup_started_at'] = time();
+		self::save( $state );
+	}
+
+	/**
+	 * Esce dalla fase di pulizia dell'import corrente.
+	 *
+	 * @return void
+	 */
+	public static function endCleanup(): void {
+		$state                       = self::get();
+		$state['cleanup']            = false;
+		$state['cleanup_started_at'] = 0;
+		self::save( $state );
 	}
 
 	/**

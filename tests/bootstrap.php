@@ -28,6 +28,8 @@ define( 'MVD_WAI_CTRL_WATCHDOG_THRESHOLD', 180 );
 define( 'MVD_WAI_CTRL_SLOW_THRESHOLD',     600 );
 define( 'MVD_WAI_CTRL_AUTO_RESUME_MAX',    3 );
 define( 'MVD_WAI_CTRL_AUTO_HALVE_RECORDS', true );
+define( 'MVD_WAI_CTRL_CLEANUP_BUDGET',     45 );
+define( 'MVD_WAI_CTRL_CLEANUP_MAX',        1800 );
 define( 'MVD_WAI_CTRL_LOG_DIR',            'mvd-wai-ctrl-logs' );
 define( 'MVD_WAI_CTRL_LOG_RETENTION_DAYS', 30 );
 
@@ -39,6 +41,7 @@ require_once __DIR__ . '/stubs/wpdb-stub.php';
 require_once __DIR__ . '/stubs/pmxi-stubs.php';
 require_once __DIR__ . '/stubs/pmxi-history-record.php';
 require_once __DIR__ . '/stubs/wp-cli-stub.php';
+require_once __DIR__ . '/stubs/action-scheduler-stub.php';
 
 // Carica le classi del plugin (esclude il file principale che richiede ABSPATH WP completo).
 require_once dirname( __DIR__ ) . '/includes/class-state.php';
@@ -47,3 +50,4 @@ require_once dirname( __DIR__ ) . '/includes/class-runner.php';
 require_once dirname( __DIR__ ) . '/includes/class-plugin.php';
 require_once dirname( __DIR__ ) . '/includes/class-watchdog.php';
 require_once dirname( __DIR__ ) . '/includes/class-variation-linker.php';
+require_once dirname( __DIR__ ) . '/includes/class-cleanup.php';

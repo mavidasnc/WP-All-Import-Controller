@@ -169,6 +169,12 @@ class MvdWaiCtrlRunner {
 			return;
 		}
 
+		// Import corrente già concluso: questo hop smaltisce le code di pulizia, non importa record.
+		if ( ! empty( $state['cleanup'] ) ) {
+			self::runCleanupHop( $chain_id, $state, (int) $import_id );
+			return;
+		}
+
 		// Inizializzazione con fallback: sarà sovrascritta col nome reale dopo getById().
 		$import_name = sprintf( __( 'Import ID %d', 'mvd-wai-ctrl' ), $import_id );
 		$step_label  = '';
@@ -472,7 +478,12 @@ class MvdWaiCtrlRunner {
 					)
 				);
 
-				if ( MvdWaiCtrlState::advanceToNextImport() ) {
+				if ( MvdWaiCtrlCleanup::pendingCount( MvdWaiCtrlCleanup::groups( $import_id ) ) > 0 ) {
+					// Le azioni messe in coda a fine import vanno smaltite prima del prossimo import.
+					MvdWaiCtrlState::startCleanup();
+					MvdWaiCtrlState::updateStep( $current_idx, $step_label, __( 'Pulizia prodotti in corso...', 'mvd-wai-ctrl' ) );
+					$schedule_next = true;
+				} elseif ( MvdWaiCtrlState::advanceToNextImport() ) {
 					$schedule_next = true;
 				} else {
 					$chain_done = true;
@@ -522,6 +533,122 @@ class MvdWaiCtrlRunner {
 		self::releaseExecLock();
 
 		// Azioni post-step fuori dal try/catch: errori qui non corrompono lo stato dell'import.
+		if ( $schedule_next ) {
+			self::scheduleSelf( $chain_id );
+		} elseif ( $chain_done ) {
+			MvdWaiCtrlLogger::closeRun( $run_id, 'success' );
+			MvdWaiCtrlState::finishRun( 'completed', __( 'Tutte le importazioni completate con successo.', 'mvd-wai-ctrl' ) );
+		}
+	}
+
+	/**
+	 * Esegue un giro della fase di pulizia dell'import corrente (import già concluso).
+	 *
+	 * Smaltisce le azioni dei gruppi indicati dal filtro mvd_wai_ctrl_cleanup_groups per al più
+	 * MVD_WAI_CTRL_CLEANUP_BUDGET secondi, poi si ri-schedula finché la coda non è vuota.
+	 * A coda vuota, o oltre MVD_WAI_CTRL_CLEANUP_MAX secondi, passa all'import successivo:
+	 * le azioni rimaste restano in coda e le completa WP-Cron. Un errore qui non ferma la catena.
+	 * Il chiamante detiene il lock di esecuzione; questo metodo lo rilascia sempre.
+	 *
+	 * @param string               $chain_id  Identificativo della catena dell'hop.
+	 * @param array<string, mixed> $state     Stato corrente.
+	 * @param int                  $import_id ID dell'import appena concluso.
+	 * @return void
+	 */
+	private static function runCleanupHop( string $chain_id, array $state, int $import_id ): void {
+		$run_id      = (int) $state['run_id'];
+		$current_idx = (int) $state['current_index'];
+		$started_at  = (int) ( $state['cleanup_started_at'] ?? 0 );
+		$started_at  = $started_at > 0 ? $started_at : time();
+		$hop_start   = time();
+		$processed   = 0;
+		$pending     = 0;
+		$decision    = 'done';
+		$error       = '';
+
+		try {
+			// Una ripresa (manuale o automatica) durante la pulizia lascia resuming=true: qui non serve.
+			MvdWaiCtrlState::clearResuming();
+			MvdWaiCtrlState::touchHeartbeat();
+			$groups    = MvdWaiCtrlCleanup::groups( $import_id );
+			$processed = MvdWaiCtrlCleanup::runBatch( $groups, (int) MVD_WAI_CTRL_CLEANUP_BUDGET );
+			$pending   = MvdWaiCtrlCleanup::pendingCount( $groups );
+			$decision  = MvdWaiCtrlCleanup::decide( $pending, time() - $started_at, (int) MVD_WAI_CTRL_CLEANUP_MAX );
+		} catch ( \Throwable $e ) {
+			$error = $e->getMessage();
+		}
+
+		MvdWaiCtrlLogger::writeFile(
+			'' === $error ? 'INFO' : 'ERROR',
+			'cleanup',
+			array_filter(
+				[
+					'pid'          => getmypid(),
+					'run_id'       => $run_id,
+					'import_id'    => $import_id,
+					'eseguite'     => $processed,
+					'in_coda'      => $pending,
+					'esito'        => '' === $error ? $decision : 'errore',
+					'errore'       => '' === $error ? null : $error,
+					'duration_sec' => time() - $hop_start,
+				],
+				static fn( $v ): bool => null !== $v
+			)
+		);
+
+		// Stessa verifica dei blocchi di import: un hop non più proprietario non scrive lo stato.
+		if ( ! self::ownsExecLock() || ! MvdWaiCtrlState::isCurrentChain( $chain_id ) ) {
+			MvdWaiCtrlLogger::writeFile( 'ERROR', 'cleanup ORFANO: lock o catena non più validi', [ 'pid' => getmypid(), 'import_id' => $import_id ] );
+			self::releaseExecLock();
+			return;
+		}
+
+		$step_label    = (string) ( $state['step_label'] ?? '' );
+		$schedule_next = true;
+		$chain_done    = false;
+
+		if ( '' === $error && 'continue' === $decision ) {
+			MvdWaiCtrlState::updateStep(
+				$current_idx,
+				$step_label,
+				sprintf(
+					/* translators: %d: azioni di pulizia ancora in coda */
+					__( 'Pulizia prodotti in corso... (%d in coda)', 'mvd-wai-ctrl' ),
+					$pending
+				)
+			);
+			// Nessuna azione eseguita (es. prenotate da WP-Cron): breve attesa per non girare a vuoto.
+			if ( 0 === $processed ) {
+				sleep( 5 );
+			}
+		} else {
+			if ( '' !== $error || 'timeout' === $decision ) {
+				$message = '' !== $error
+					/* translators: %s: messaggio di errore */
+					? sprintf( __( 'Pulizia interrotta per errore: %s. Le azioni rimaste in coda verranno completate da WP-Cron.', 'mvd-wai-ctrl' ), $error )
+					/* translators: 1: minuti massimi, 2: azioni rimaste */
+					: sprintf( __( 'Pulizia non terminata entro %1$d minuti: %2$d azioni restano in coda e verranno completate da WP-Cron.', 'mvd-wai-ctrl' ), (int) round( MVD_WAI_CTRL_CLEANUP_MAX / 60 ), $pending );
+				MvdWaiCtrlLogger::appendStep(
+					$run_id,
+					[
+						'step_index' => $current_idx,
+						'import_id'  => $import_id,
+						'outcome'    => 'warning',
+						'message'    => $message,
+					]
+				);
+				MvdWaiCtrlLogger::writeFile( 'WARNING', $message, [ 'run_id' => $run_id, 'import_id' => $import_id ] );
+			}
+			MvdWaiCtrlState::updateStep( $current_idx, $step_label, __( 'Pulizia prodotti completata.', 'mvd-wai-ctrl' ) );
+			MvdWaiCtrlState::endCleanup();
+			if ( ! MvdWaiCtrlState::advanceToNextImport() ) {
+				$schedule_next = false;
+				$chain_done    = true;
+			}
+		}
+
+		self::releaseExecLock();
+
 		if ( $schedule_next ) {
 			self::scheduleSelf( $chain_id );
 		} elseif ( $chain_done ) {

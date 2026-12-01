@@ -23,6 +23,8 @@ Definite in `mvd-wp-all-import-controller.php`:
 | `MVD_WAI_CTRL_SLOW_THRESHOLD` | `600` — secondi senza record salvati, a blocco vivo, prima di segnalarlo come lento in UI (`stalled_sec`) |
 | `MVD_WAI_CTRL_AUTO_RESUME_MAX` | `3` — riprese automatiche consecutive sulla stessa posizione (0 = disattivate). Sovrascrivibile in `wp-config.php` |
 | `MVD_WAI_CTRL_AUTO_HALVE_RECORDS` | `true` — dimezza `records_per_request` dell'import a ogni ripresa automatica (come WP All Import nei lanci manuali) |
+| `MVD_WAI_CTRL_CLEANUP_BUDGET` | `45` — secondi di pulizia (code Action Scheduler) per singolo hop. Sovrascrivibile in `wp-config.php` |
+| `MVD_WAI_CTRL_CLEANUP_MAX` | `1800` — durata massima della pulizia di un import, poi la catena prosegue (passo `warning`). Sovrascrivibile in `wp-config.php` |
 | `MVD_WAI_CTRL_LOG_DIR` | `mvd-wai-ctrl-logs` — sottocartella di `wp-content/uploads/` per i file log |
 | `MVD_WAI_CTRL_LOG_RETENTION_DAYS` | `30` — giorni di conservazione dei file log |
 
@@ -47,7 +49,7 @@ Processa **un singolo chunk** di un singolo import per invocazione. Logica di `r
 4. Se resume (`state['resuming'] == true`): salta il reset counter, riusa o crea l'history record, poi imposta `resuming=false` (anche con resume a metà passo; `advanceToNextImport()` lo azzera comunque).
 5. Chiama `$import->execute()` con output buffer (output HTML appendito al file log nativo WPAI). Durante il chunk un ticker su `pmxi_saved_post` aggiorna l'heartbeat (option `mvd_wai_ctrl_heartbeat`, ogni 20 s) e campiona PROCESSLIST (ogni 30 s). Dopo `execute()` verifica di possedere ancora lock e catena (`ownsExecLock()`), altrimenti l'hop è orfano: non scrive stato e non ri-schedula. Uno status PMXI ≠ 200 a import concluso diventa un passo `warning`; con chunk pendenti è un errore.
 6. Se `queue_chunk_number > 0` → `updateChunk()` + `scheduleSelf()` (stesso import, chunk successivo).
-7. Se `queue_chunk_number == 0` → `appendStep()` success + `advanceToNextImport()`:
+7. Se `queue_chunk_number == 0` → `appendStep()` success. Se nei gruppi del filtro `mvd_wai_ctrl_cleanup_groups` ci sono azioni pending → `State::startCleanup()` + `scheduleSelf()`: gli hop successivi eseguono `runCleanupHop()` (vedi `MvdWaiCtrlCleanup`) finché la coda è vuota o scade `CLEANUP_MAX`, poi `endCleanup()` + `advanceToNextImport()`. Altrimenti subito `advanceToNextImport()`:
    - Se ci sono altri import → `scheduleSelf()`.
    - Se è l'ultimo → `closeRun('success')` + `finishRun('completed')`.
 8. In caso di eccezione → `appendStep()` error + `closeRun('error')` + `finishRun('error')`.
@@ -69,6 +71,14 @@ Ricollega in WPML le varianti importate. WPML All Import collega le varianti con
   - chiama `wpml_set_element_language_details` con `post_product_variation`;
   - scrive `_wcml_duplicate_of_variation`.
 - WP-CLI: `wp mvd-wai-ctrl link-variations --import=<id> [--dry-run] [--report=<file.csv>]`.
+
+**`MvdWaiCtrlCleanup`** (`includes/class-cleanup.php`, dalla 1.9.0)
+Fase di pulizia dopo ogni import. Il plugin non sa cosa fanno le azioni: i gruppi Action Scheduler li indica il sito con il filtro `mvd_wai_ctrl_cleanup_groups` (`string[] $groups, int $import_id`, default vuoto = fase assente). Su endscuoio il tema aggiunge `mvd-variation-replace` (sostituzione varianti doppie).
+- `groups()`: gruppi dal filtro, validati e senza doppioni.
+- `pendingCount()`: azioni pending con data già scaduta.
+- `runBatch()`: `stake_claim()` per gruppo, `process_action()` per ogni azione, `release_claim()`; tempo controllato prima di ogni azione, heartbeat a ogni azione.
+- `decide()`: funzione pura `done` / `continue` / `timeout`.
+`Runner::runCleanupHop()` scrive la riga `cleanup` nel log su file, aggiorna il messaggio "Pulizia prodotti in corso... (N in coda)", attende 5 s se non ha eseguito nulla (azioni prenotate da WP-Cron) e non ferma mai la catena: errore o timeout diventano un passo `warning`. Il watchdog non dimezza i record per richiesta se la ripresa avviene durante la pulizia.
 
 **`MvdWaiCtrlLogger`** (`includes/class-logger.php`)
 Due sistemi di log paralleli:
